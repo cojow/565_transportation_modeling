@@ -3,6 +3,8 @@ import geopandas as gpd
 from shapely.geometry import Point, LineString
 from geopy.geocoders import Nominatim
 import xml.etree.ElementTree as ET
+import networkx as nx
+import math
 import re
 import os
 
@@ -14,9 +16,12 @@ def generate_use_group_csv(output_csv):
     data = [
         {'mode': 'c', 'description': 'car', 'free_speed_constant': 60},
         {'mode': 't', 'description': 'transit', 'free_speed_constant': 60},
-        {'mode': 'b', 'description': 'bike', 'free_speed_constant': 60},
-        {'mode': 'p', 'description': 'pedestrian', 'free_speed_constant': 60}
+        {'mode': 'b', 'description': 'bike', 'free_speed_constant': 12},
+        {'mode': 'p', 'description': 'pedestrian', 'free_speed_constant': 4}
     ]
+    
+    # Ensure directory exists
+    os.makedirs(os.path.dirname(output_csv), exist_ok=True)
     pd.DataFrame(data).to_csv(output_csv, index=False)
     print("Success!\n")
 
@@ -77,6 +82,139 @@ def determine_allowed_uses(tags, hw_type):
 
     return "".join(modes)
 
+def generate_centroid_connectors(centroids_data, osm_nodes_data):
+    """Generates two connector links per centroid on opposite sides to prevent stacking."""
+    print("\n--- Generating Centroid Connectors ---")
+    
+    c_df = pd.DataFrame(centroids_data)
+    n_df = pd.DataFrame(osm_nodes_data)
+
+    # Project to Web Mercator (EPSG:3857) for accurate spatial distance/angle checks
+    c_gdf = gpd.GeoDataFrame(c_df, geometry=gpd.points_from_xy(c_df['x'], c_df['y']), crs="EPSG:4326").to_crs("EPSG:3857")
+    n_gdf = gpd.GeoDataFrame(n_df, geometry=gpd.points_from_xy(n_df['x'], n_df['y']), crs="EPSG:4326").to_crs("EPSG:3857")
+
+    connectors = []
+
+    for _, c_row in c_gdf.iterrows():
+        c_geom = c_row.geometry
+        c_node_id = c_row['node_id']
+
+        # Calculate distances to all street nodes
+        distances = n_gdf.distance(c_geom)
+        
+        # Get the 50 closest street nodes to test for angular difference
+        closest_idxs = distances.nsmallest(50).index
+
+        # Always connect to the absolute closest node
+        n1_idx = closest_idxs[0]
+        n1_geom = n_gdf.loc[n1_idx].geometry
+
+        # Calculate angle of the trajectory from centroid to 1st node
+        a1 = math.degrees(math.atan2(n1_geom.y - c_geom.y, n1_geom.x - c_geom.x))
+
+        # Find 2nd node that is at least 90 degrees apart from the 1st
+        n2_idx = closest_idxs[1] # Default fallback
+        for cand_idx in closest_idxs[1:]:
+            cand_geom = n_gdf.loc[cand_idx].geometry
+            a2 = math.degrees(math.atan2(cand_geom.y - c_geom.y, cand_geom.x - c_geom.x))
+            
+            # Check angular difference
+            diff = abs(a1 - a2) % 360
+            if diff > 180:
+                diff = 360 - diff
+            
+            if diff >= 90:
+                n2_idx = cand_idx
+                break
+
+        # Create the two links (Need original Lat/Lon for the final output LineString)
+        c_lon_lat = (c_row['x'], c_row['y'])
+        n1_lon_lat = (n_df.loc[n1_idx, 'x'], n_df.loc[n1_idx, 'y'])
+        n2_lon_lat = (n_df.loc[n2_idx, 'x'], n_df.loc[n2_idx, 'y'])
+
+        for target_coords, target_node_id in zip([n1_lon_lat, n2_lon_lat], [n_df.loc[n1_idx, 'node_id'], n_df.loc[n2_idx, 'node_id']]):
+            connectors.append({
+                'from_node_id': c_node_id,
+                'to_node_id': target_node_id,
+                'directed': 0,
+                'free_speed': 60,
+                'lanes': 10,
+                'capacity': 0,
+                'facility_type': 'connector',
+                'allowed_uses': 'ctbp', # All modes
+                'geometry': LineString([c_lon_lat, target_coords])
+            })
+
+    print(f"Created {len(connectors)} connectors for {len(c_df)} centroids.")
+    return connectors
+
+def fix_network_islands(osm_nodes_data, osm_links_df):
+    """Identifies disconnected network islands and connects them to the main network."""
+    print("\n--- Identifying and Fixing Network Islands ---")
+    
+    # 1. Build an Undirected Graph to find raw connectivity
+    G = nx.from_pandas_edgelist(osm_links_df, 'from_node_id', 'to_node_id')
+    
+    # 2. Find all connected components (groupings of connected nodes)
+    components = list(nx.connected_components(G))
+    components.sort(key=len, reverse=True) # Sort by size (largest first)
+    
+    if len(components) <= 1:
+        print("Network is already 100% fully connected!")
+        return osm_links_df
+        
+    main_component = components[0]
+    print(f"Found {len(components) - 1} disconnected pieces (islands).")
+    print(f"Main network has {len(main_component)} nodes. Linking islands...")
+
+    # 3. Prepare spatial data for nearest-neighbor calculation
+    nodes_df = pd.DataFrame(osm_nodes_data)
+    nodes_gdf = gpd.GeoDataFrame(
+        nodes_df, 
+        geometry=gpd.points_from_xy(nodes_df['x'], nodes_df['y']),
+        crs="EPSG:4326"
+    ).to_crs("EPSG:3857") # Project to metric for accurate distance
+
+    main_nodes_gdf = nodes_gdf[nodes_gdf['node_id'].isin(main_component)]
+    new_synthetic_links = []
+    
+    # 4. Connect each island
+    for i, island in enumerate(components[1:]):
+        island_nodes_gdf = nodes_gdf[nodes_gdf['node_id'].isin(island)]
+        
+        # Use GeoPandas spatial join to find the absolute closest main node to any node on this island
+        closest = gpd.sjoin_nearest(island_nodes_gdf, main_nodes_gdf, distance_col='dist')
+        
+        # Sort by distance and pick the top one
+        closest_pair = closest.sort_values(by='dist').iloc[0]
+        
+        from_node = closest_pair['node_id_left']
+        to_node = closest_pair['node_id_right']
+        
+        # Get original Lat/Lon coordinates for the LineString geometry
+        from_row = nodes_df[nodes_df['node_id'] == from_node].iloc[0]
+        to_row = nodes_df[nodes_df['node_id'] == to_node].iloc[0]
+        
+        new_synthetic_links.append({
+            'from_node_id': from_node,
+            'to_node_id': to_node,
+            'directed': 0, # Make it two-way so cars don't get trapped
+            'free_speed': 25, 
+            'lanes': 1,
+            'capacity': 0,
+            'facility_type': 'synthetic_recovery', # Easily identifiable flag
+            'allowed_uses': 'ctbp',
+            'geometry': LineString([(from_row['x'], from_row['y']), (to_row['x'], to_row['y'])])
+        })
+        
+    print(f"Generated {len(new_synthetic_links)} synthetic recovery links.")
+    
+    # 5. Merge the new links with the existing network
+    new_links_df = pd.DataFrame(new_synthetic_links)
+    updated_links_df = pd.concat([osm_links_df, new_links_df], ignore_index=True)
+    
+    return updated_links_df
+
 
 # --- CORE PROCESSING FUNCTIONS ---
 
@@ -119,9 +257,7 @@ def process_network(osm_file, centroids_data, filter_csv, output_nodes_csv, outp
     print(f"Loading link filters from {filter_csv}...")
     filter_df = pd.read_csv(filter_csv)
     
-    # Create a set of highway types we WANT to keep
     allowed_highways = set(filter_df[(filter_df['category'] == 'highway') & (filter_df['keep'] == True)]['value'])
-    # Create a set of access types we WANT to drop
     banned_access = set(filter_df[(filter_df['category'] == 'access') & (filter_df['keep'] == False)]['value'])
 
     default_speeds = {
@@ -154,7 +290,6 @@ def process_network(osm_file, centroids_data, filter_csv, output_nodes_csv, outp
                     elem.clear()
                     continue
                 
-                # Check for restrictive access tags (e.g., access=private)
                 if 'access' in tags and tags['access'] in banned_access:
                     elem.clear()
                     continue
@@ -162,17 +297,14 @@ def process_network(osm_file, centroids_data, filter_csv, output_nodes_csv, outp
                     elem.clear()
                     continue
 
-                # Directionality
                 directed = 1 if tags.get('oneway') == 'yes' else (-1 if tags.get('oneway') == '-1' else 0)
 
-                # Speed Limit
                 free_speed = default_speeds.get(hw_type, 25)
                 if 'maxspeed' in tags:
                     match = re.search(r'\d+', tags['maxspeed'])
                     if match: 
                         free_speed = int(match.group())
 
-                # Lanes & Logic
                 lane_match = re.search(r'\d+', tags.get('lanes', '1'))
                 lanes = int(lane_match.group()) if lane_match else 1
                 
@@ -180,7 +312,7 @@ def process_network(osm_file, centroids_data, filter_csv, output_nodes_csv, outp
                 facility_type = hw_type
                 allowed_uses = determine_allowed_uses(tags, hw_type)
 
-                # Break the way down into segments (links)
+                # Break the way down into segments
                 nd_refs = [nd.attrib['ref'] for nd in elem.findall('nd')]
                 for i in range(len(nd_refs) - 1):
                     start_nd = nd_refs[i]
@@ -203,7 +335,7 @@ def process_network(osm_file, centroids_data, filter_csv, output_nodes_csv, outp
             elem.clear()
 
     # 3. Format Street Nodes and Merge with Centroids
-    print("\nMerging Census Centroids with OSM Network...")
+    print("\nFormatting Nodes...")
     osm_nodes_data = []
     custom_node_mapping = {}
     current_node_id = 10000
@@ -216,16 +348,34 @@ def process_network(osm_file, centroids_data, filter_csv, output_nodes_csv, outp
         })
         current_node_id += 1
 
-    all_nodes_df = pd.DataFrame(centroids_data + osm_nodes_data)
+    # Generate Centroid Connectors
+    connector_links_data = generate_centroid_connectors(centroids_data, osm_nodes_data)
 
     # 4. Format Links
-    links_df = pd.DataFrame(links_data)
-    links_df['from_node_id'] = links_df['osm_from'].map(custom_node_mapping)
-    links_df['to_node_id'] = links_df['osm_to'].map(custom_node_mapping)
-    links_df = links_df.drop(columns=['osm_from', 'osm_to'])
-    links_df.insert(0, 'link_id', range(1000, 1000 + len(links_df)))
+    
+    # 4a. Connectors (ID starts at 1)
+    connector_links_df = pd.DataFrame(connector_links_data)
+    connector_links_df.insert(0, 'link_id', range(1, 1 + len(connector_links_df)))
+    
+    # 4b. Physical OSM Network Links
+    osm_links_df = pd.DataFrame(links_data)
+    osm_links_df['from_node_id'] = osm_links_df['osm_from'].map(custom_node_mapping)
+    osm_links_df['to_node_id'] = osm_links_df['osm_to'].map(custom_node_mapping)
+    osm_links_df = osm_links_df.drop(columns=['osm_from', 'osm_to'])
+    
+    # --- ISLAND FIXER INTEGRATION ---
+    # Fix disconnected pieces of the network before setting final IDs
+    osm_links_df = fix_network_islands(osm_nodes_data, osm_links_df)
+    
+    # Assign link IDs starting safely above the connector IDs
+    start_osm_id = max(1000, len(connector_links_df) + 1)
+    osm_links_df.insert(0, 'link_id', range(start_osm_id, start_osm_id + len(osm_links_df)))
 
-    links_gdf = gpd.GeoDataFrame(links_df, geometry='geometry', crs="EPSG:4326")
+    # Combine both link types
+    all_links_df = pd.concat([connector_links_df, osm_links_df], ignore_index=True)
+
+    # Calculate final Link Lengths
+    links_gdf = gpd.GeoDataFrame(all_links_df, geometry='geometry', crs="EPSG:4326")
     links_gdf['length_miles'] = links_gdf.to_crs("EPSG:3857").length * 0.000621371
     
     final_link_cols = [
@@ -236,10 +386,15 @@ def process_network(osm_file, centroids_data, filter_csv, output_nodes_csv, outp
 
     # 5. Export Files
     print("\n--- Exporting Final Network ---")
+    all_nodes_df = pd.DataFrame(centroids_data + osm_nodes_data)
+    
+    os.makedirs(os.path.dirname(output_nodes_csv), exist_ok=True)
+    os.makedirs(os.path.dirname(output_links_csv), exist_ok=True)
+    
     all_nodes_df.to_csv(output_nodes_csv, index=False, float_format='%.6f')
     links_gdf.to_csv(output_links_csv, index=False)
     print(f"Success! Exported {len(all_nodes_df)} total nodes and {len(links_gdf)} links.")
-
+    
     
 if __name__ == "__main__":
     # --- CONFIGURATION ---
@@ -255,10 +410,8 @@ if __name__ == "__main__":
     OUTPUT_USES = "data/network/mode/use_group.csv"
     OUTPUT_FILTERS = "data/network/mode/filter_config.csv"
 
-
-
     # --- EXECUTION ---
-   # 1. Generate config files ONLY if they don't already exist
+    # 1. Generate config files ONLY if they don't already exist
     if not os.path.exists(OUTPUT_USES):
         generate_use_group_csv(OUTPUT_USES)
     else:
