@@ -1,0 +1,5 @@
+mode,description,free_speed_constant
+c,car,60
+t,transit,60
+b,bike,60
+p,pedestrian,60

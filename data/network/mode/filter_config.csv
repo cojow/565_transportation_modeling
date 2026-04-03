@@ -1,0 +1,23 @@
+category,value,keep,description
+highway,motorway,TRUE,High-speed restricted access freeway
+highway,trunk,TRUE,Important roads that are not freeways
+highway,primary,TRUE,Major arterial roads
+highway,secondary,TRUE,Minor arterial roads
+highway,tertiary,TRUE,Collector roads
+highway,residential,FALSE,Standard residential streets
+highway,unclassified,FALSE,Minor public roads
+highway,motorway_link,TRUE,On/off ramps for motorways
+highway,trunk_link,TRUE,On/off ramps for trunks
+highway,primary_link,TRUE,Ramps/connectors for primary roads
+highway,secondary_link,TRUE,Connectors for secondary roads
+highway,tertiary_link,TRUE,Connectors for tertiary roads
+highway,service,FALSE,"Access roads to buildings, alleys, parking aisles"
+highway,pedestrian,FALSE,Pedestrian-only plazas or malls
+highway,footway,FALSE,Sidewalks and footpaths
+highway,cycleway,FALSE,Dedicated bicycle paths
+highway,path,FALSE,Multi-use paths or dirt trails
+highway,steps,FALSE,Stairs
+highway,track,FALSE,Agricultural or forestry tracks
+access,private,FALSE,Strictly private access (e.g. gated driveways)
+access,no,FALSE,No public routing allowed
+access,customers,FALSE,Restricted to customers only
