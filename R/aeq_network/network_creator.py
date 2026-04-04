@@ -17,7 +17,7 @@ def generate_use_group_csv(output_csv):
         {'mode': 'c', 'description': 'car', 'free_speed_constant': 60},
         {'mode': 't', 'description': 'transit', 'free_speed_constant': 60},
         {'mode': 'b', 'description': 'bike', 'free_speed_constant': 12},
-        {'mode': 'p', 'description': 'pedestrian', 'free_speed_constant': 4}
+        {'mode': 'w', 'description': 'pedestrian', 'free_speed_constant': 4}
     ]
     
     # Ensure directory exists

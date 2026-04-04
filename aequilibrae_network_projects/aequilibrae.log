@@ -1,0 +1,7 @@
+2026-04-04 08:56:09,660;WARNING ; About table already exists. Nothing was done
+2026-04-04 08:56:14,010;WARNING ; Field(s) name, speed, travel_time, capacity has(ve) at least one NaN value. Check your computations
+2026-04-04 08:56:14,042;WARNING ; Field(s) name, speed, travel_time, capacity has(ve) at least one NaN value. Check your computations
+2026-04-04 08:56:14,072;WARNING ; Field(s) name, speed, travel_time, capacity has(ve) at least one NaN value. Check your computations
+2026-04-04 08:56:14,102;WARNING ; Field(s) name, speed, travel_time, capacity has(ve) at least one NaN value. Check your computations
+2026-04-04 08:56:14,134;WARNING ; Field(s) name, speed, travel_time, capacity has(ve) at least one NaN value. Check your computations
+2026-04-04 08:56:14,174;WARNING ; Field(s) name, speed, travel_time, capacity has(ve) at least one NaN value. Check your computations

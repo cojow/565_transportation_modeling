@@ -1,7 +1,8 @@
 library(omxr)
 
 # Define the path to the OMX file
-omx_file <- "/Users/connor/Desktop/Winter 2026/CE 565/transporation_modeling/data/final_distributed_trips.omx"
+omx_file <- "data/omx_files/shortest_path_time.omx"
+  #"utah_skims.omx"
 
 # 1. Retrieve the list of matrix names stored in the file
 omx_contents <- list_omx(omx_file)
